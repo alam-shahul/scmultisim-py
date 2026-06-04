@@ -1,0 +1,13 @@
+name: discrete_phyla3
+tree: phyla3
+use_grn_params_100: true
+
+options:
+  num_cells: 450
+  num_cifs: 50
+  rand_seed: 0
+  discrete_cif: true
+  discrete_pop_size: [150, 150, 150]
+  diff_cif_fraction: 0.9
+  cif_sigma: 0.1
+  intrinsic_noise: 0.5

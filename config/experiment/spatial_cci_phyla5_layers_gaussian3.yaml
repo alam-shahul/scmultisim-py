@@ -1,0 +1,30 @@
+name: spatial_cci_phyla5_layers_gaussian3
+tree: phyla5
+use_grn_params_100: false
+
+options:
+  rand_seed: 1
+  num_genes: 200
+  num_cells: 500
+  num_cifs: 50
+  discrete_cif: true
+  discrete_min_pop_size: 20
+  discrete_pop_size: [110, 80, 140, 40, 130]
+  do_velocity: false
+  scale_s: 1
+  cci:
+    params:
+      - target: 101
+        regulator: 103
+        effect: 5.2
+      - target: 102
+        regulator: 104
+        effect: 5.9
+    max.neighbors: 4
+    cell.type.interaction: random
+    cell.type.lr.pairs: [3, 6]
+    step.size: 0.3
+    grid.size: 35
+    start.layer: 500
+    radius: gaussian:3
+    layout: layers

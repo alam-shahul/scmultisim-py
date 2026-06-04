@@ -1,0 +1,7 @@
+defaults:
+  - experiment: continuous_phyla3
+  - _self_
+
+output_dir: outputs/simulations
+output_name:
+overwrite: false

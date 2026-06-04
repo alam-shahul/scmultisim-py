@@ -1,0 +1,13 @@
+name: discrete_phyla5
+tree: phyla5
+use_grn_params_100: true
+
+options:
+  num_cells: 500
+  num_cifs: 50
+  rand_seed: 0
+  discrete_cif: true
+  discrete_pop_size: [100, 100, 100, 100, 100]
+  diff_cif_fraction: 0.9
+  cif_sigma: 0.1
+  intrinsic_noise: 0.5

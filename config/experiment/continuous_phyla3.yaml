@@ -1,0 +1,11 @@
+name: continuous_phyla3
+tree: phyla3
+use_grn_params_100: true
+
+options:
+  num_cells: 300
+  num_cifs: 50
+  rand_seed: 0
+  diff_cif_fraction: 0.9
+  cif_sigma: 0.1
+  intrinsic_noise: 0.5
