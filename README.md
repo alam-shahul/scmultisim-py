@@ -1,6 +1,6 @@
-# scmultisim
+# scmultisim-py
 
-Pure-Python MVP port of `scMultiSim` for single-cell and spatial
+Pure-Python port of [`scMultiSim`](https://github.com/ZhangLabGT/scMultiSim) for single-cell and spatial
 transcriptomics simulation.
 
 ## Current Status
