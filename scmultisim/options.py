@@ -36,6 +36,7 @@ ALIASES = {
     "dynamic.GRN": "dynamic_grn",
     "scale.s": "scale_s",
     "bimod": "bimod",
+    "progress": "progress",
 }
 
 
@@ -72,6 +73,7 @@ class SimOptions:
     scale_s: float = 1.0
     bimod: float = 0.0
     vary: str = "s"
+    progress: bool = False
 
 
 def normalize_options(options: Mapping[str, Any] | None) -> SimOptions:

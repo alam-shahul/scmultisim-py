@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -24,6 +25,20 @@ class _GRN:
     targets: np.ndarray
     regulators: np.ndarray
     geff: np.ndarray
+
+
+@dataclass
+class _CellTypeProgram:
+    """Shared latent program for discrete multi-replicate cell types."""
+
+    tree_tips: tuple[str, ...]
+    num_cifs: int
+    diff_cif: np.ndarray
+    nd_cif: np.ndarray
+    cif_pop_means: dict[str, np.ndarray | None]
+    giv: dict[str, np.ndarray]
+    riv: np.ndarray
+    region_to_gene: np.ndarray
 
 
 def sim_example(ncells: int = 10, velocity: bool = False) -> ad.AnnData:
@@ -50,7 +65,18 @@ def sim_true_counts(options: dict[str, Any] | None = None) -> ad.AnnData:
     observations and genes as variables.
 
     """
+    adata, _program = _sim_true_counts(options)
+    return adata
+
+
+def _sim_true_counts(
+    options: dict[str, Any] | None = None,
+    shared_program: _CellTypeProgram | None = None,
+    return_program: bool = False,
+) -> tuple[ad.AnnData, _CellTypeProgram | None]:
     opts = normalize_options(options)
+    if shared_program is not None and not opts.discrete_cif:
+        raise NotImplementedError("share_cell_types currently requires discrete_cif=True.")
     rng = np.random.default_rng(opts.rand_seed)
     grn = _normalize_grn(opts)
     numbers = _numbers(opts, grn)
@@ -62,28 +88,52 @@ def sim_true_counts(options: dict[str, Any] | None = None) -> ad.AnnData:
             )
         cci_opts = parse_cci_options(opts.cci, numbers["genes"], opts.num_cells)
 
+    if shared_program is not None:
+        tips = tuple(str(tip) for tip in opts.tree.tips)
+        if tips != shared_program.tree_tips:
+            raise ValueError("share_cell_types requires all replicates to use the same tree tips.")
+        if opts.num_cifs != shared_program.num_cifs:
+            raise ValueError("share_cell_types requires all replicates to use the same num_cifs.")
+        if not np.array_equal(numbers["diff_cif"], shared_program.diff_cif):
+            raise ValueError("share_cell_types requires matching diff_cif settings.")
+        if numbers["genes"] != shared_program.giv["s"].shape[0]:
+            raise ValueError("share_cell_types requires all replicates to share the same gene universe.")
+
+    cell_type_cif_means = None
     if opts.discrete_cif:
-        cif, cell_meta = _discrete_cif(opts, numbers, rng)
+        cif, cell_meta, cell_type_cif_means = _discrete_cif(
+            opts,
+            numbers,
+            rng,
+            shared_program.cif_pop_means if shared_program is not None else None,
+        )
     else:
+        if return_program:
+            raise NotImplementedError("share_cell_types currently requires discrete_cif=True.")
         cif, cell_meta = _continuous_cif(opts, numbers, rng)
-    riv = _identity_vectors(
-        numbers["regions"],
-        opts.num_cifs,
-        opts.riv_prob,
-        opts.riv_mean,
-        opts.riv_sd,
-        rng,
-    )
-    giv = _gene_identity_vectors(opts, numbers, grn, rng)
-    region_to_gene = _region_to_gene(opts, numbers, rng)
-    atac_clean, atac_counts = _simulate_atac(opts, cif["s"], riv, rng)
+    if shared_program is None:
+        region_programs = _identity_vectors(
+            numbers["regions"],
+            opts.num_cifs,
+            opts.riv_prob,
+            opts.riv_mean,
+            opts.riv_sd,
+            rng,
+        )
+        gene_programs = _gene_identity_vectors(opts, numbers, grn, rng)
+        region_gene_links = _region_to_gene(opts, numbers, rng)
+    else:
+        region_programs = shared_program.riv.copy()
+        gene_programs = {name: values.copy() for name, values in shared_program.giv.items()}
+        region_gene_links = shared_program.region_to_gene.copy()
+    atac_clean, atac_counts = _simulate_atac(opts, cif["s"], region_programs, rng)
     kinetic_params = _kinetic_params(
         opts,
         cif,
-        giv,
+        gene_programs,
         grn,
         atac_clean,
-        region_to_gene,
+        region_gene_links,
         rng,
     )
     spatial_result = None
@@ -93,8 +143,11 @@ def sim_true_counts(options: dict[str, Any] | None = None) -> ad.AnnData:
             cell_meta["cell_type"],
             kinetic_params["s"],
             rng,
+            progress=opts.progress,
         )
-        kinetic_params["s"] *= 1.0 + opts.grn_effect * spatial_result.cci_signal
+        log_s = np.log10(np.clip(kinetic_params["s"], 1e-8, None))
+        log_s = np.clip(log_s + opts.grn_effect * spatial_result.cci_signal, -4.0, 4.0)
+        kinetic_params["s"] = np.power(10.0, log_s)
     counts = _simulate_rna(opts, kinetic_params, rng)
 
     gene_names = grn.gene_names if grn is not None else [str(i + 1) for i in range(numbers["genes"])]
@@ -114,8 +167,10 @@ def sim_true_counts(options: dict[str, Any] | None = None) -> ad.AnnData:
         adata.obsp["spatial_connectivities"] = spatial_result.spatial_connectivities
         adata.obsp["cci_connectivities"] = spatial_result.cci_connectivities
         adata.obs["cci_activity"] = spatial_result.cci_activity
+        adata.layers["cci_signal"] = spatial_result.cci_signal.T
         cci_effects = np.zeros((numbers["genes"], numbers["genes"]), dtype=float)
-        for row in cci_opts.params.itertuples(index=False):
+        resolved_cci_params = spatial_result.uns["params"]
+        for row in resolved_cci_params.itertuples(index=False):
             cci_effects[int(row.target), int(row.regulator)] = float(row.effect)
         adata.varp["cci_effects"] = cci_effects
         cci_options = asdict(cci_opts)
@@ -125,16 +180,22 @@ def sim_true_counts(options: dict[str, Any] | None = None) -> ad.AnnData:
             cci_options["cell_type_lr_pairs"],
             dtype=int,
         )
+        if not isinstance(cci_options.get("cell_type_interaction"), (str, type(None))):
+            cci_options["cell_type_interaction"] = "explicit"
         adata.uns["cci"] = {
             "type_map": spatial_result.uns["type_map"],
             "cell_type_interaction": spatial_result.uns["cell_type_interaction"],
-            "param_columns": list(cci_opts.params.columns),
+            "cell_type_param": spatial_result.uns["cell_type_param"],
+            "regulators": spatial_result.uns["regulators"],
+            "params": resolved_cci_params,
+            "spatial_pair_mixing": spatial_result.uns["spatial_pair_mixing"],
+            "param_columns": list(resolved_cci_params.columns),
             "options": cci_options,
         }
-    adata.uns["region_to_gene"] = region_to_gene
+    adata.uns["region_to_gene"] = region_gene_links
     adata.uns["cif"] = cif
-    adata.uns["giv"] = giv
-    adata.uns["riv"] = riv
+    adata.uns["giv"] = gene_programs
+    adata.uns["riv"] = region_programs
     adata.uns["kinetic_params"] = kinetic_params
     if grn is not None:
         grn_effects = np.zeros((numbers["genes"], numbers["genes"]), dtype=float)
@@ -166,7 +227,123 @@ def sim_true_counts(options: dict[str, Any] | None = None) -> ad.AnnData:
         }
     adata.uns["options"] = option_dict
     adata.uns["n"] = numbers
-    return adata
+    program = None
+    if return_program:
+        if cell_type_cif_means is None:
+            raise NotImplementedError("share_cell_types currently requires discrete_cif=True.")
+        program = _CellTypeProgram(
+            tree_tips=tuple(str(tip) for tip in opts.tree.tips),
+            num_cifs=opts.num_cifs,
+            diff_cif=numbers["diff_cif"].copy(),
+            nd_cif=numbers["nd_cif"].copy(),
+            cif_pop_means={
+                name: None if values is None else values.copy() for name, values in cell_type_cif_means.items()
+            },
+            giv={name: values.copy() for name, values in gene_programs.items()},
+            riv=region_programs.copy(),
+            region_to_gene=region_gene_links.copy(),
+        )
+        adata.uns["cell_type_program"] = {
+            "source": "self",
+            "tree_tips": np.asarray(program.tree_tips),
+            "num_cifs": int(program.num_cifs),
+        }
+    elif shared_program is not None:
+        adata.uns["cell_type_program"] = {
+            "source": "shared",
+            "tree_tips": np.asarray(shared_program.tree_tips),
+            "num_cifs": int(shared_program.num_cifs),
+        }
+    return adata, program
+
+
+def sim_replicates(
+    base_options: dict[str, Any],
+    replicates: list[dict[str, Any]],
+    merge: bool = False,
+    share_cell_types: bool = False,
+    progress: bool = False,
+) -> list[ad.AnnData] | ad.AnnData:
+    """Simulate multiple biological samples from shared options plus
+    overrides."""
+    if not replicates:
+        raise ValueError("replicates must contain at least one sample specification.")
+
+    datasets = []
+    shared_program = None
+    shared_source = None
+    for replicate in replicates:
+        name = str(replicate["name"])
+        condition = str(replicate.get("condition", name))
+        options = deepcopy(base_options)
+        for key, value in deepcopy(dict(replicate.get("options", {}) or {})).items():
+            if isinstance(options.get(key), dict) and isinstance(value, dict):
+                options[key].update(value)
+            else:
+                options[key] = value
+        if progress:
+            options["progress"] = True
+        if share_cell_types and not bool(options.get("discrete_cif", options.get("discrete.cif", False))):
+            raise NotImplementedError("share_cell_types currently requires discrete_cif=True.")
+        if share_cell_types and shared_program is None:
+            adata, shared_program = _sim_true_counts(options, return_program=True)
+            shared_source = name
+        elif share_cell_types:
+            adata, _program = _sim_true_counts(options, shared_program=shared_program)
+        else:
+            adata = sim_true_counts(options)
+        adata.obs["sample"] = name
+        adata.obs["condition"] = condition
+        adata.obs_names = pd.Index(
+            [f"{name}:{obs_name}" for obs_name in adata.obs_names],
+            name=adata.obs_names.name,
+        )
+        adata.uns["sample"] = {
+            "name": name,
+            "condition": condition,
+            "share_cell_types": bool(share_cell_types),
+        }
+        if share_cell_types:
+            adata.uns["sample"]["shared_cell_type_source"] = shared_source
+        datasets.append(adata)
+
+    reference_genes = datasets[0].var_names
+    for dataset in datasets[1:]:
+        if dataset.n_vars != len(reference_genes) or not dataset.var_names.equals(reference_genes):
+            raise ValueError("All replicates must share the same gene universe to merge.")
+    if not merge:
+        return datasets
+    names = [str(dataset.obs["sample"].iloc[0]) for dataset in datasets]
+    merged = ad.concat(
+        datasets,
+        label="sample",
+        keys=names,
+        index_unique=None,
+        merge="same",
+        uns_merge=None,
+        pairwise=True,
+    )
+    merged.uns["replicates"] = {
+        name: {
+            "sample": dataset.uns["sample"],
+            "options": dataset.uns["options"],
+            "grn": dataset.uns.get("grn", {}),
+            "cci": dataset.uns.get("cci", {}),
+            "n": dataset.uns.get("n", {}),
+        }
+        for name, dataset in zip(names, datasets)
+    }
+    for key in ("grn_effects", "cci_effects"):
+        values = [dataset.varp[key] for dataset in datasets if key in dataset.varp]
+        if not values:
+            continue
+        if len(values) == len(datasets) and all(np.array_equal(values[0], value) for value in values[1:]):
+            merged.varp[key] = values[0]
+        else:
+            for name, dataset in zip(names, datasets):
+                if key in dataset.varp:
+                    merged.varp[f"{key}_{name}"] = dataset.varp[key]
+    return merged
 
 
 def _normalize_grn(opts: SimOptions) -> _GRN | None:
@@ -315,11 +492,13 @@ def _discrete_cif(
     opts: SimOptions,
     numbers: dict[str, Any],
     rng: np.random.Generator,
-) -> tuple[dict[str, np.ndarray], pd.DataFrame]:
+    shared_pop_means: dict[str, np.ndarray | None] | None = None,
+) -> tuple[dict[str, np.ndarray], pd.DataFrame, dict[str, np.ndarray | None]]:
     pop_sizes = _discrete_pop_sizes(opts, rng)
     cov = tip_covariance(opts.tree)
     param_names = ("kon", "koff", "s")
     cif: dict[str, np.ndarray] = {}
+    pop_means_by_param: dict[str, np.ndarray | None] = {}
 
     for iparam, name in enumerate(param_names):
         nd = numbers["nd_cif"][iparam]
@@ -334,11 +513,17 @@ def _discrete_cif(
                 ),
             )
         if de:
-            pop_means = rng.multivariate_normal(
-                mean=np.full(len(opts.tree.tips), opts.cif_center),
-                cov=cov,
-                size=de,
-            )
+            if shared_pop_means is not None:
+                pop_means = shared_pop_means[name]
+                if pop_means is None or pop_means.shape != (de, len(opts.tree.tips)):
+                    raise ValueError("Shared cell-type CIF means are incompatible with this replicate.")
+            else:
+                pop_means = rng.multivariate_normal(
+                    mean=np.full(len(opts.tree.tips), opts.cif_center),
+                    cov=cov,
+                    size=de,
+                )
+            pop_means_by_param[name] = pop_means
             pop_blocks = []
             for pop_idx, size in enumerate(pop_sizes):
                 pop_blocks.append(
@@ -349,6 +534,8 @@ def _discrete_cif(
                     ),
                 )
             cols.append(np.vstack(pop_blocks))
+        else:
+            pop_means_by_param[name] = None
         cif[name] = np.concatenate(cols, axis=1) if cols else np.empty((opts.num_cells, 0))
 
     pop_labels = [str(tip) for tip, size in zip(opts.tree.tips, pop_sizes, strict=True) for _idx in range(size)]
@@ -359,7 +546,7 @@ def _discrete_cif(
             "cell_type_idx": pop_labels,
         },
     )
-    return cif, meta
+    return cif, meta, pop_means_by_param
 
 
 def _discrete_pop_sizes(opts: SimOptions, rng: np.random.Generator) -> np.ndarray:
@@ -417,7 +604,7 @@ def _gene_identity_vectors(
     grn: _GRN | None,
     rng: np.random.Generator,
 ) -> dict[str, np.ndarray]:
-    giv = {
+    gene_programs = {
         name: _identity_vectors(
             numbers["genes"],
             opts.num_cifs,
@@ -429,28 +616,28 @@ def _gene_identity_vectors(
         for name in ("kon", "koff", "s")
     }
     if grn is None:
-        return giv
+        return gene_programs
 
-    s = giv["s"]
-    s[grn.targets, :] = 0.0
-    regulator_effects = rng.normal(
+    expression_programs = gene_programs["s"]
+    expression_programs[grn.targets, :] = 0.0
+    regulator_programs = rng.normal(
         0.0,
         1.0,
         size=(len(grn.regulators), opts.num_cifs),
     )
     if numbers["diff_cif"][2] > 0:
-        start = numbers["nd_cif"][2]
-        regulator_effects[:, start:] += rng.normal(
+        first_differential_cif = numbers["nd_cif"][2]
+        regulator_programs[:, first_differential_cif:] += rng.normal(
             1.5,
             0.2,
             size=(len(grn.regulators), numbers["diff_cif"][2]),
         )
-    s[grn.regulators, :] = regulator_effects
-    reg_counts = np.maximum((grn.geff != 0).sum(axis=1, keepdims=True), 1)
-    grn_signal = grn.geff @ regulator_effects / reg_counts
-    s[grn.targets, :] = grn_signal[grn.targets, :] * opts.grn_effect
-    giv["s"] = s
-    return giv
+    expression_programs[grn.regulators, :] = regulator_programs
+    regulator_counts_by_target = np.maximum((grn.geff != 0).sum(axis=1, keepdims=True), 1)
+    target_programs = grn.geff @ regulator_programs / regulator_counts_by_target
+    expression_programs[grn.targets, :] = target_programs[grn.targets, :] * opts.grn_effect
+    gene_programs["s"] = expression_programs
+    return gene_programs
 
 
 def _region_to_gene(
