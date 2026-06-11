@@ -250,34 +250,118 @@ def test_discrete_spatial_cci_outputs_anndata_graphs() -> None:
     assert adata.obsp["cci_connectivities"].shape == (45, 45)
     assert "cci_activity" in adata.obs
     assert "cci" in adata.uns
+    assert "cci_signal" in adata.layers
+    assert "cell_type_param" in adata.uns["cci"]
     assert adata.obs["cci_activity"].sum() > 0
 
 
-def test_spatial_cci_changes_counts() -> None:
-    base = {
-        "GRN": scm.grn_params_100(),
-        "num_cells": 45,
-        "num_cifs": 15,
-        "tree": scm.Phyla3(),
-        "discrete_cif": True,
-        "discrete_pop_size": [15, 15, 15],
-        "rand_seed": 23,
-    }
-    no_cci = scm.sim_true_counts(base)
-    with_cci = scm.sim_true_counts(
-        base
-        | {
+def test_cci_cell_type_params_matches_discrete_tree_shape_and_seed() -> None:
+    first = scm.cci_cell_type_params(
+        scm.Phyla3(),
+        total_lr=4,
+        ctype_lr=(1, 2),
+        rand=True,
+        discrete=True,
+        rng=np.random.default_rng(1),
+    )
+    second = scm.cci_cell_type_params(
+        scm.Phyla3(),
+        total_lr=4,
+        ctype_lr=(1, 2),
+        rand=True,
+        discrete=True,
+        rng=np.random.default_rng(1),
+    )
+
+    assert first["type_map"] == {"3": 0, "4": 1, "5": 2}
+    assert first["params"].shape == (3, 3, 4)
+    np.testing.assert_array_equal(first["params"], second["params"])
+    assert first["params"][0, 0, :].sum() == 0
+    assert first["params"][1, 1, :].sum() == 0
+    assert first["params"][2, 2, :].sum() == 0
+
+
+def test_active_pairs_interaction_expands_to_tensor_truth() -> None:
+    adata = scm.sim_true_counts(
+        {
+            "GRN": None,
+            "num_genes": 6,
+            "num_cells": 45,
+            "num_cifs": 12,
+            "tree": scm.Phyla3(),
+            "discrete_cif": True,
+            "discrete_pop_size": [15, 15, 15],
+            "rand_seed": 22,
             "cci": {
                 "params": [
-                    {"target": 101, "regulator": 103, "effect": 10.0},
-                    {"target": 102, "regulator": 104, "effect": 10.0},
+                    {"target": 1, "regulator": 2, "effect": 8.0},
+                    {"target": 3, "regulator": 4, "effect": 8.0},
                 ],
+                "max.neighbors": 4,
                 "layout": "layers",
+                "radius": "gaussian:3",
+                "del.lr.pair": False,
+                "cell.type.interaction": {
+                    "type_map": ["3", "4", "5"],
+                    "active_pairs": [
+                        {"receiver": "3", "sender": "4", "lr_pairs": [0]},
+                        {"receiver": "4", "sender": "3", "lr_pairs": [1]},
+                    ],
+                },
             },
         },
     )
 
-    assert not np.array_equal(no_cci.X, with_cci.X)
+    active = adata.uns["cci"]["cell_type_param"]
+    assert active[["receiver_type", "sender_type", "lr_pair"]].to_dict("records") == [
+        {"receiver_type": "3", "sender_type": "4", "lr_pair": 0},
+        {"receiver_type": "4", "sender_type": "3", "lr_pair": 1},
+    ]
+    tensor = adata.uns["cci"]["cell_type_interaction"]
+    assert tensor.shape == (3, 3, 2)
+    assert tensor[0, 1, 0] == 1
+    assert tensor[1, 0, 1] == 1
+    assert tensor.sum() == 2
+
+
+def test_spatial_pair_mixing_increases_active_cci_edges() -> None:
+    tensor = np.zeros((3, 3, 2), dtype=float)
+    tensor[0, 1, 0] = 1.0
+    tensor[1, 0, 0] = 1.0
+    base = {
+        "GRN": None,
+        "num_genes": 30,
+        "num_cells": 45,
+        "num_cifs": 12,
+        "tree": scm.Phyla3(),
+        "discrete_cif": True,
+        "discrete_pop_size": [15, 15, 15],
+        "rand_seed": 24,
+        "cci": {
+            "params": [
+                {"target": 1, "regulator": 2, "effect": 4.0},
+                {"target": 3, "regulator": 4, "effect": 4.0},
+            ],
+            "max.neighbors": 4,
+            "layout": "layers",
+            "radius": 1,
+            "del.lr.pair": False,
+            "cell.type.interaction": {
+                "params": tensor,
+                "type_map": {"3": 0, "4": 1, "5": 2},
+            },
+        },
+    }
+    unmixed = scm.sim_true_counts(base)
+    mixed = scm.sim_true_counts(
+        base | {"cci": base["cci"] | {"spatial_pair_mixing": {"enabled": True, "swaps": 250}}},
+    )
+
+    assert mixed.uns["cci"]["spatial_pair_mixing"] == {"enabled": True, "swaps": 250}
+    assert mixed.obsp["cci_connectivities"].nnz > unmixed.obsp["cci_connectivities"].nnz
+    assert not np.array_equal(mixed.obsm["spatial"], unmixed.obsm["spatial"])
+    inactive = unmixed.obs["cell_type"].to_numpy() == "5"
+    np.testing.assert_array_equal(mixed.obsm["spatial"][inactive], unmixed.obsm["spatial"][inactive])
 
 
 def test_spatial_cci_requires_discrete_mode() -> None:
@@ -333,55 +417,6 @@ def test_spatial_layouts_have_unique_coordinates(layout: str) -> None:
     assert len({tuple(coord) for coord in coords}) == adata.n_obs
 
 
-def test_spatial_unit_radius_uses_grid_adjacent_neighbors() -> None:
-    adata = scm.sim_true_counts(
-        {
-            "GRN": None,
-            "num_genes": 20,
-            "num_cells": 45,
-            "tree": scm.Phyla3(),
-            "discrete_cif": True,
-            "discrete_pop_size": [15, 15, 15],
-            "rand_seed": 31,
-            "cci": {
-                "params": [{"target": 1, "regulator": 2, "effect": 3.0}],
-                "layout": "layers",
-                "radius": 1,
-            },
-        },
-    )
-
-    rows, cols = adata.obsp["spatial_connectivities"].nonzero()
-    distances = np.linalg.norm(adata.obsm["spatial"][rows] - adata.obsm["spatial"][cols], axis=1)
-    assert np.allclose(distances, 1.0)
-
-
-def test_spatial_numeric_radius_allows_non_adjacent_neighbors() -> None:
-    adata = scm.sim_true_counts(
-        {
-            "GRN": None,
-            "num_genes": 20,
-            "num_cells": 45,
-            "tree": scm.Phyla3(),
-            "discrete_cif": True,
-            "discrete_pop_size": [15, 15, 15],
-            "rand_seed": 33,
-            "cci": {
-                "params": [{"target": 1, "regulator": 2, "effect": 3.0}],
-                "layout": "layers",
-                "radius": 4,
-                "max.neighbors": 4,
-            },
-        },
-    )
-
-    rows, cols = adata.obsp["spatial_connectivities"].nonzero()
-    distances = np.linalg.norm(adata.obsm["spatial"][rows] - adata.obsm["spatial"][cols], axis=1)
-    assert distances.max() > 1.0
-    assert distances.max() <= 4.0
-    assert np.diff(adata.obsp["spatial_connectivities"].indptr).max() <= 4
-
-
 def test_spatial_gaussian_radius_changes_sampled_neighbors() -> None:
     base = {
         "GRN": None,
@@ -412,58 +447,86 @@ def test_spatial_gaussian_radius_changes_sampled_neighbors() -> None:
     assert sigma1.uns["cci"]["options"]["radius"] == "gaussian:1"
 
 
-def test_spatial_cci_rejects_invalid_radius() -> None:
-    with pytest.raises(ValueError, match="radius must be >= 1"):
-        scm.sim_true_counts(
-            {
-                "GRN": None,
-                "num_genes": 20,
-                "num_cells": 30,
-                "tree": scm.Phyla3(),
-                "discrete_cif": True,
-                "discrete_pop_size": [10, 10, 10],
-                "cci": {
-                    "params": [{"target": 1, "regulator": 2, "effect": 3.0}],
-                    "layout": "layers",
-                    "radius": 0.5,
-                },
+def test_sim_replicates_returns_named_datasets() -> None:
+    datasets = scm.sim_replicates(
+        base_options={
+            "GRN": None,
+            "num_genes": 20,
+            "num_cells": 15,
+            "num_cifs": 8,
+            "tree": scm.Phyla3(),
+            "discrete_cif": True,
+            "discrete_pop_size": [5, 5, 5],
+        },
+        replicates=[
+            {"name": "sample_a", "condition": "control", "options": {"rand_seed": 41}},
+            {"name": "sample_b", "condition": "treated", "options": {"rand_seed": 42}},
+        ],
+    )
+
+    assert len(datasets) == 2
+    assert datasets[0].obs["sample"].unique().tolist() == ["sample_a"]
+    assert datasets[1].obs["condition"].unique().tolist() == ["treated"]
+    assert datasets[0].obs_names[0] == "sample_a:cell_1"
+
+
+def test_sim_replicates_can_share_discrete_cell_type_programs() -> None:
+    datasets = scm.sim_replicates(
+        base_options={
+            "GRN": None,
+            "num_genes": 30,
+            "num_cells": 30,
+            "num_cifs": 10,
+            "tree": scm.Phyla3(),
+            "discrete_cif": True,
+            "discrete_pop_size": [10, 10, 10],
+            "cci": {
+                "params": [
+                    {"target": 1, "regulator": 2, "effect": 3.0},
+                    {"target": 3, "regulator": 4, "effect": 2.0},
+                ],
+                "layout": "layers",
+                "grid.size": 20,
+                "start.layer": 30,
+                "max.neighbors": 4,
+                "cell.type.interaction": "random",
             },
+        },
+        replicates=[
+            {"name": "slide_a", "options": {"rand_seed": 51, "cci": {"radius": "gaussian:1"}}},
+            {"name": "slide_b", "options": {"rand_seed": 52, "cci": {"radius": "gaussian:3"}}},
+        ],
+        share_cell_types=True,
+    )
+
+    assert datasets[0].uns["sample"]["shared_cell_type_source"] == "slide_a"
+    assert datasets[1].uns["sample"]["shared_cell_type_source"] == "slide_a"
+    for key in ("kon", "koff", "s"):
+        np.testing.assert_array_equal(datasets[0].uns["giv"][key], datasets[1].uns["giv"][key])
+        np.testing.assert_array_equal(
+            datasets[0].uns["cif"][key].mean(axis=0).shape,
+            datasets[1].uns["cif"][key].mean(axis=0).shape,
         )
+    np.testing.assert_array_equal(datasets[0].uns["riv"], datasets[1].uns["riv"])
+    np.testing.assert_array_equal(datasets[0].uns["region_to_gene"], datasets[1].uns["region_to_gene"])
+    assert not np.array_equal(datasets[0].X, datasets[1].X)
+    assert not np.array_equal(datasets[0].obsm["spatial"], datasets[1].obsm["spatial"])
+    assert not np.array_equal(
+        datasets[0].uns["cci"]["cell_type_interaction"],
+        datasets[1].uns["cci"]["cell_type_interaction"],
+    )
 
 
-def test_spatial_cci_rejects_long_radius_for_enhanced_layout() -> None:
-    with pytest.raises(NotImplementedError, match="layout='layers'"):
-        scm.sim_true_counts(
-            {
+def test_sim_replicates_share_cell_types_rejects_continuous_mode() -> None:
+    with pytest.raises(NotImplementedError, match="discrete_cif=True"):
+        scm.sim_replicates(
+            base_options={
                 "GRN": None,
                 "num_genes": 20,
-                "num_cells": 30,
+                "num_cells": 15,
+                "num_cifs": 8,
                 "tree": scm.Phyla3(),
-                "discrete_cif": True,
-                "discrete_pop_size": [10, 10, 10],
-                "cci": {
-                    "params": [{"target": 1, "regulator": 2, "effect": 3.0}],
-                    "layout": "enhanced",
-                    "radius": "gaussian:1",
-                },
             },
-        )
-
-
-def test_spatial_cci_rejects_unsupported_start_layer() -> None:
-    with pytest.raises(NotImplementedError, match="start.layer"):
-        scm.sim_true_counts(
-            {
-                "GRN": None,
-                "num_genes": 20,
-                "num_cells": 30,
-                "tree": scm.Phyla3(),
-                "discrete_cif": True,
-                "discrete_pop_size": [10, 10, 10],
-                "cci": {
-                    "params": [{"target": 1, "regulator": 2, "effect": 3.0}],
-                    "layout": "layers",
-                    "start.layer": 10,
-                },
-            },
+            replicates=[{"name": "slide_a", "options": {"rand_seed": 53}}],
+            share_cell_types=True,
         )

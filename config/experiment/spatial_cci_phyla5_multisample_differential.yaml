@@ -1,0 +1,108 @@
+name: spatial_cci_phyla5_multisample_differential
+tree: phyla5
+use_grn_params_100: false
+merge_replicates: false
+share_cell_types: true
+
+options:
+  rand_seed: 1
+  num_genes: 220
+  num_cells: 500
+  num_cifs: 50
+  discrete_cif: true
+  discrete_min_pop_size: 20
+  discrete_pop_size: [110, 80, 140, 40, 130]
+  do_velocity: false
+  scale_s: 1
+
+replicates:
+  - name: cci_program_a
+    condition: random_cci_program_a
+    options:
+      rand_seed: 11
+      discrete_pop_size: [140, 120, 110, 70, 60]
+      cci:
+        params:
+          - target: 101
+            regulator: 103
+            effect: 5.2
+          - target: 102
+            regulator: 104
+            effect: 5.9
+          - target: 105
+            regulator: 106
+            effect: 4.8
+          - target: 107
+            regulator: 108
+            effect: 4.4
+          - target: 109
+            regulator: 110
+            effect: 4.0
+          - target: 111
+            regulator: 112
+            effect: 3.6
+          - target: 113
+            regulator: 114
+            effect: 3.2
+          - target: 115
+            regulator: 116
+            effect: 2.8
+          - target: 117
+            regulator: 118
+            effect: 2.4
+          - target: 119
+            regulator: 120
+            effect: 2.0
+        max.neighbors: 4
+        cell.type.interaction: random
+        cell.type.lr.pairs: [1, 2]
+        step.size: 0.3
+        grid.size: 35
+        start.layer: 500
+        radius: gaussian:1
+        layout: layers
+  - name: cci_program_b
+    condition: random_cci_program_b
+    options:
+      rand_seed: 22
+      discrete_pop_size: [60, 90, 120, 130, 100]
+      cci:
+        params:
+          - target: 101
+            regulator: 103
+            effect: 2.0
+          - target: 102
+            regulator: 104
+            effect: 2.4
+          - target: 105
+            regulator: 106
+            effect: 2.8
+          - target: 107
+            regulator: 108
+            effect: 3.2
+          - target: 109
+            regulator: 110
+            effect: 3.6
+          - target: 111
+            regulator: 112
+            effect: 4.0
+          - target: 113
+            regulator: 114
+            effect: 4.4
+          - target: 115
+            regulator: 116
+            effect: 4.8
+          - target: 117
+            regulator: 118
+            effect: 5.2
+          - target: 119
+            regulator: 120
+            effect: 5.9
+        max.neighbors: 4
+        cell.type.interaction: random
+        cell.type.lr.pairs: [1, 2]
+        step.size: 0.3
+        grid.size: 35
+        start.layer: 500
+        radius: gaussian:1
+        layout: layers

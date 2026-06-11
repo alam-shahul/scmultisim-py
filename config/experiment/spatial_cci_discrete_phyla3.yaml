@@ -1,6 +1,8 @@
 name: spatial_cci_discrete_phyla3
 tree: phyla3
 use_grn_params_100: true
+merge_replicates: true
+share_cell_types: false
 
 options:
   num_cells: 450

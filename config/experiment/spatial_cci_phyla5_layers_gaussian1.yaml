@@ -1,6 +1,8 @@
 name: spatial_cci_phyla5_layers_gaussian1
 tree: phyla5
 use_grn_params_100: false
+merge_replicates: true
+share_cell_types: false
 
 options:
   rand_seed: 1

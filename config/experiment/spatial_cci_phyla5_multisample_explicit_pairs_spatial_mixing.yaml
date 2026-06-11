@@ -1,0 +1,102 @@
+name: spatial_cci_phyla5_multisample_explicit_pairs_spatial_mixing
+tree: phyla5
+use_grn_params_100: false
+merge_replicates: false
+share_cell_types: true
+
+options:
+  rand_seed: 1
+  num_genes: 200
+  num_cells: 500
+  num_cifs: 50
+  discrete_cif: true
+  discrete_min_pop_size: 20
+  discrete_pop_size: [110, 80, 140, 40, 130]
+  do_velocity: false
+  scale_s: 1
+
+replicates:
+  - name: cci_pair_45
+    condition: explicit_pair_45_spatial_mixing
+    options:
+      rand_seed: 1
+      cci:
+        params:
+          - target: 101
+            regulator: 103
+            effect: 5.2
+          - target: 102
+            regulator: 104
+            effect: 5.9
+          - target: 105
+            regulator: 106
+            effect: 4.8
+          - target: 107
+            regulator: 108
+            effect: 4.4
+          - target: 109
+            regulator: 110
+            effect: 4.0
+          - target: 111
+            regulator: 112
+            effect: 3.6
+        max.neighbors: 4
+        spatial_pair_mixing:
+          enabled: true
+          swaps: 1000
+        cell.type.interaction:
+          type_map: ['4', '5', '7', '8', '9']
+          active_pairs:
+            - receiver: '4'
+              sender: '5'
+              lr_pairs: [0, 1]
+            - receiver: '5'
+              sender: '4'
+              lr_pairs: [0, 1]
+        step.size: 0.3
+        grid.size: 35
+        start.layer: 500
+        radius: gaussian:1
+        layout: layers
+  - name: cci_pair_89
+    condition: explicit_pair_89_spatial_mixing
+    options:
+      rand_seed: 2
+      cci:
+        params:
+          - target: 101
+            regulator: 103
+            effect: 5.2
+          - target: 102
+            regulator: 104
+            effect: 5.9
+          - target: 105
+            regulator: 106
+            effect: 4.8
+          - target: 107
+            regulator: 108
+            effect: 4.4
+          - target: 109
+            regulator: 110
+            effect: 4.0
+          - target: 111
+            regulator: 112
+            effect: 3.6
+        max.neighbors: 4
+        spatial_pair_mixing:
+          enabled: true
+          swaps: 1000
+        cell.type.interaction:
+          type_map: ['4', '5', '7', '8', '9']
+          active_pairs:
+            - receiver: '8'
+              sender: '9'
+              lr_pairs: [2, 3]
+            - receiver: '9'
+              sender: '8'
+              lr_pairs: [2, 3]
+        step.size: 0.3
+        grid.size: 35
+        start.layer: 500
+        radius: gaussian:1
+        layout: layers
