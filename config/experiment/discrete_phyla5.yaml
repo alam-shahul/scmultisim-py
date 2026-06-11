@@ -1,6 +1,8 @@
 name: discrete_phyla5
 tree: phyla5
 use_grn_params_100: true
+merge_replicates: true
+share_cell_types: false
 
 options:
   num_cells: 500

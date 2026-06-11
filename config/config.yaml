@@ -5,3 +5,5 @@ defaults:
 output_dir: outputs/simulations
 output_name:
 overwrite: false
+merge_replicates: true
+progress: false

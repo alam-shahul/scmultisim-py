@@ -2946,6 +2946,7 @@ dependencies = [
     { name = "scikit-learn" },
     { name = "scipy" },
     { name = "squidpy" },
+    { name = "tqdm" },
 ]
 
 [package.dev-dependencies]
@@ -2971,6 +2972,7 @@ requires-dist = [
     { name = "scikit-learn", specifier = ">=1.4" },
     { name = "scipy", specifier = ">=1.12" },
     { name = "squidpy", specifier = ">=1.6" },
+    { name = "tqdm", specifier = ">=4.66" },
 ]
 
 [package.metadata.requires-dev]
